@@ -47,7 +47,11 @@
     <form id="workout-form" class="bg-gray-900 p-4 rounded-2xl shadow-lg mb-4 space-y-4 border border-gray-800">
         <div>
             <label class="block text-xs text-gray-400 mb-1">日付</label>
-            <input type="date" id="date" class="field">
+            <!-- 見た目は2026/12/31形式の枠。透明な日付入力を重ねて、タップでカレンダーを開く -->
+            <div class="relative">
+                <div id="date-text" class="field" style="display:flex; align-items:center; justify-content:center;"></div>
+                <input type="date" id="date" aria-label="日付" class="absolute inset-0 w-full h-full opacity-0" style="-webkit-appearance:none; appearance:none; font-size:16px;">
+            </div>
         </div>
 
         <div>
@@ -80,8 +84,7 @@
 
         <!-- 前回記録の表示エリア -->
         <div id="last-log-area" class="bg-gray-800/60 p-3 rounded-xl border border-gray-700 hidden">
-            <p class="text-xs text-orange-400 font-semibold mb-2" id="last-date-title">💡 前回の記録</p>
-            <div id="last-logs-list" class="space-y-1"></div>
+            <div id="last-logs-list" class="flex gap-4 overflow-x-auto snap-x snap-mandatory overscroll-x-contain"></div>
         </div>
 
         <div class="grid grid-cols-3 gap-2">
@@ -136,6 +139,9 @@
             return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
         }
         $('date').value = today();
+        const showDate = () => { $('date-text').textContent = $('date').value.replaceAll('-', '/') || '日付を選んでください'; };
+        ['input', 'change'].forEach((t) => $('date').addEventListener(t, showDate));
+        showDate();
 
         // セット選択肢を Set 1 〜 Set 3 に
         for (let i = 1; i <= MAX_SETS; i++) {
@@ -226,51 +232,71 @@
         });
 
         // --- 前回の記録 ---
-        $('exercise-select').addEventListener('change', async (e) => {
-            const exerciseId = e.target.value;
+        $('exercise-select').addEventListener('change', (e) => showLastLog(e.target.value));
+
+        let lastLogRequest = 0; // 古い読み込み結果で上書きしないための番号
+
+        async function showLastLog(exerciseId) {
+            const request = ++lastLogRequest;
             const area = $('last-log-area');
             const list = $('last-logs-list');
-            list.innerHTML = '';
+            const date = $('date').value;
 
             if (!exerciseId) {
+                list.innerHTML = '';
                 area.classList.add('hidden');
+                setSetNumber(1);
                 return;
             }
 
-            const { data: latestLog } = await _supabase
+            const { data } = await _supabase
                 .from('workout_logs')
-                .select('date')
+                .select('*')
                 .eq('exercise_id', exerciseId)
                 .order('date', { ascending: false })
-                .limit(1);
+                .order('set_number', { ascending: true })
+                .order('created_at', { ascending: true })
+                .limit(60);
+            if (request !== lastLogRequest) return;
 
-            if (latestLog && latestLog.length > 0) {
-                const lastDate = latestLog[0].date;
-                $('last-date-title').textContent = `💡 前回の記録 (${lastDate})`;
+            const logs = data || [];
+            list.innerHTML = '';
+            area.classList.toggle('hidden', logs.length === 0);
 
-                const { data: logs } = await _supabase
-                    .from('workout_logs')
-                    .select('*')
-                    .eq('exercise_id', exerciseId)
-                    .eq('date', lastDate)
-                    .order('set_number', { ascending: true });
+            // 選んでいる日付の記録から、次のセット番号を決める
+            const done = logs.filter((l) => l.date === date).map((l) => l.set_number);
+            setSetNumber(Math.min(Math.max(0, ...done) + 1, MAX_SETS));
 
-                if (logs && logs.length > 0) {
-                    area.classList.remove('hidden');
-                    setSetNumber(1);
+            // 新しい順に2日分（横スワイプで切り替え）
+            const days = [...new Set(logs.map((l) => l.date))].slice(0, 2);
+            days.forEach((day, i) => {
+                const page = document.createElement('div');
+                page.className = 'w-full shrink-0 snap-start space-y-1';
+                const label = day === today() ? '今日の記録' : i === 0 ? '前回の記録' : 'その前の記録';
+                const hint = days.length < 2 ? '' : i === 0 ? '← スワイプで前の記録' : 'スワイプで戻る →';
+                page.innerHTML = `<div class="flex justify-between items-center mb-2 text-xs">
+                        <span class="text-orange-400 font-semibold">💡 ${label} (${esc(day)})</span>
+                        <span class="text-gray-500">${hint}</span>
+                    </div>` +
+                    logs.filter((l) => l.date === day).map((l) =>
+                        `<div class="flex justify-between items-center text-sm bg-gray-900/50 p-2 rounded-lg">
+                            <span class="tabular-nums">Set ${esc(l.set_number)}: <strong>${esc(l.weight)}kg</strong> × ${esc(l.reps)}回</span>
+                            <button type="button" onclick="copySet(${Number(l.weight)}, ${Number(l.reps)})" class="text-xs bg-orange-600 text-white px-2 py-1 rounded-md">コピー</button>
+                        </div>`).join('');
+                list.appendChild(page);
+            });
+            list.scrollLeft = 0;
+        }
 
-                    logs.forEach((log) => {
-                        const div = document.createElement('div');
-                        div.className = 'flex justify-between items-center text-sm bg-gray-900/50 p-2 rounded-lg';
-                        div.innerHTML = `<span class="tabular-nums">Set ${log.set_number}: <strong>${log.weight}kg</strong> × ${log.reps}回</span>` +
-                                        `<button type="button" onclick="copySet(${Number(log.weight)}, ${Number(log.reps)})" class="text-xs bg-orange-600 text-white px-2 py-1 rounded-md">コピー</button>`;
-                        list.appendChild(div);
-                    });
-                }
-            } else {
-                area.classList.add('hidden');
-                setSetNumber(1);
-            }
+        $('date').addEventListener('change', () => showLastLog($('exercise-select').value));
+
+        // 重量・回数の入力時にページ最下部へ飛ぶ対策：キーボードが出た後、入力欄を画面中央へ戻す
+        ['weight', 'reps'].forEach((id) => {
+            $(id).addEventListener('focus', () => {
+                setTimeout(() => {
+                    if (document.activeElement === $(id)) $(id).scrollIntoView({ block: 'center' });
+                }, 350);
+            });
         });
 
         function copySet(w, r) {
@@ -292,14 +318,29 @@
                 return;
             }
 
-            const { error } = await _supabase.from('workout_logs').insert([{ exercise_id, date, set_number, weight, reps }]);
+            // 同じ日・種目・セットの記録があれば、上書きするか確認する（複数ある場合は最後に入力した1件が対象）
+            const { data: same, error: findError } = await _supabase
+                .from('workout_logs')
+                .select('id, weight, reps')
+                .match({ exercise_id, date, set_number })
+                .order('created_at', { ascending: false })
+                .limit(1);
+            if (findError) { alert('保存失敗: ' + findError.message); return; }
+
+            const old = same[0];
+            if (old && !confirm(`Set ${set_number} はすでに記録があります。\n${old.weight}kg × ${old.reps}回 → ${weight}kg × ${reps}回\n上書きしますか？`)) return;
+
+            const { error } = old
+                ? await _supabase.from('workout_logs').update({ weight, reps }).eq('id', old.id)
+                : await _supabase.from('workout_logs').insert([{ exercise_id, date, set_number, weight, reps }]);
 
             if (error) {
                 alert('保存失敗: ' + error.message);
             } else {
-                setSetNumber(set_number + 1);
                 $('reps').value = '';
                 fetchHistory();
+                // 記録の表示を更新し、次のセット番号へ進める
+                await showLastLog(exercise_id);
             }
         });
 
@@ -309,7 +350,7 @@
                 .from('workout_logs')
                 .select('*, exercises(name)')
                 .order('created_at', { ascending: false })
-                .limit(20);
+                .limit(6);
 
             const historyList = $('history-list');
             historyList.innerHTML = '';
