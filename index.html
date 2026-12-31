@@ -261,18 +261,18 @@
 
             const logs = data || [];
             list.innerHTML = '';
-            area.classList.toggle('hidden', logs.length === 0);
-
+            
             // 選んでいる日付の記録から、次のセット番号を決める
             const done = logs.filter((l) => l.date === date).map((l) => l.set_number);
             setSetNumber(Math.min(Math.max(0, ...done) + 1, MAX_SETS));
 
-            // 新しい順に2日分（横スワイプで切り替え）
-            const days = [...new Set(logs.map((l) => l.date))].slice(0, 2);
+            // 選んでいる日付より前の2日分（当日分は下の履歴で見る）
+            const days = [...new Set(logs.filter((l) => l.date < date).map((l) => l.date))].slice(0, 2);
+            area.classList.toggle('hidden', days.length === 0);
             days.forEach((day, i) => {
                 const page = document.createElement('div');
                 page.className = 'w-full shrink-0 snap-start space-y-1';
-                const label = day === today() ? '今日の記録' : i === 0 ? '前回の記録' : 'その前の記録';
+                const label = i === 0 ? '前回の記録' : 'その前の記録';
                 const hint = days.length < 2 ? '' : i === 0 ? '← スワイプで前の記録' : 'スワイプで戻る →';
                 page.innerHTML = `<div class="flex justify-between items-center mb-2 text-xs">
                         <span class="text-orange-400 font-semibold">💡 ${label} (${esc(day)})</span>
@@ -401,7 +401,20 @@
             }
             localStorage.setItem('ai_passcode', passcode);
             box.textContent = data.answer;
+            try { localStorage.setItem('ai_advice', JSON.stringify({ day: today(), answer: data.answer })); } catch {}
         });
+
+        // その日のアドバイスは、閉じて開き直しても表示する（日付が変わったら消す）
+        function showSavedAdvice() {
+            if ($('ai-btn').disabled) return;
+            let saved = null;
+            try { saved = JSON.parse(localStorage.getItem('ai_advice')); } catch {}
+            const fresh = saved?.day === today();
+            $('ai-result').textContent = fresh ? saved.answer : '';
+            $('ai-result').classList.toggle('hidden', !fresh);
+        }
+        showSavedAdvice();
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) showSavedAdvice(); });
 
         init();
     </script>
